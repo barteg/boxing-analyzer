@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Boxing technique analyser launcher
+DIR="$(cd "$(dirname "$0")" && pwd)"
+PYTHONPATH="$DIR" exec "$DIR/.venv/bin/python" -m boxer "$@"

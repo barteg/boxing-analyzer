@@ -1,0 +1,10 @@
+# Install torch for your GPU first (https://pytorch.org), then:  pip install -r requirements.txt
+ultralytics>=8.4,<9
+lap
+opencv-python
+numpy
+scipy
+pandas
+scikit-learn
+plotly
+pyyaml

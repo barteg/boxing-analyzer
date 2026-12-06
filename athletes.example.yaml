@@ -1,0 +1,13 @@
+# Copy to athletes.local.yaml (gitignored) and fill in. Agents read it to know who is who.
+athletes:
+  - name: Alex
+    role: athlete          # the person being coached
+    height_m: 1.75
+    stance: orthodox       # or southpaw
+    appearance: red shorts, white tee
+    corrections: true      # opt in to "correct way" clips
+  - name: Sam
+    role: partner          # pad holder / sparring partner
+    height_m: 1.80
+    appearance: black hoodie
+videos_dir: ~/Videos/boxing

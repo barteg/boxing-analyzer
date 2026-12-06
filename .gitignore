@@ -1,0 +1,13 @@
+athletes.local.yaml
+CLAUDE.local.md
+.claude/settings.local.json
+*.local.*
+models/
+*.mp4
+*.npz
+*.pyc
+__pycache__/
+runs/
+sessions/
+share/
+.venv/
