@@ -25,6 +25,37 @@ def _kmeans(X, k, iters=60, restarts=8, seed=0):
     return best[1]
 
 
+# feature layout per region (torso, thighs): 48 hue x saturation bins + 6 brightness bins.
+# The torso colour separates people best; brightness and thighs change with lighting / are often all black.
+FEAT_W = np.concatenate([np.ones(48), np.full(6, 0.3), np.full(48, 0.35), np.full(6, 0.15)]).astype(np.float32)
+
+
+CORNER_W = 2.0   # weight of the compact red / blue / colourless torso signature (boxing corner colours)
+
+
+def corner_colour(feat):
+    """Share of the torso that is saturated red, saturated blue, or colourless (black/white/grey)."""
+    h = (np.nan_to_num(feat[:, :48]) ** 2).reshape(-1, 12, 4)
+    sat = h[:, :, 1:].sum(2)
+    out = np.stack([sat[:, [0, 10, 11]].sum(1), sat[:, [6, 7, 8]].sum(1), h[:, :, 0].sum(1)], 1)
+    out[np.isnan(feat[:, 0])] = np.nan
+    return np.sqrt(out)
+
+
+def camera_cuts(fi, tid, T):
+    """Frames where the tracker loses everyone at once (a broadcast camera cut): no id continues."""
+    cut = np.zeros(T, bool)
+    prev = set()
+    starts = np.searchsorted(fi, np.arange(T + 1))
+    for i in range(T):
+        cur = set(tid[starts[i]:starts[i + 1]].tolist()) - {-1}
+        if prev and len(cur) >= 2 and not (cur & prev):
+            cut[i] = True
+        if cur:
+            prev = cur
+    return cut
+
+
 def assign(D, n_people, max_app=4.0):
     fi, tid, box, conf, feat = D["fi"], D["tid"], D["box"], D["conf"], D["feat"]
     T = len(D["frame_idx"])
@@ -37,13 +68,20 @@ def assign(D, n_people, max_app=4.0):
 
     # smooth appearance along each tracker id
     F = feat.copy()
+    if feat.shape[1] == len(FEAT_W):
+        F = np.concatenate([F, corner_colour(feat)], 1)
     for t in np.unique(tid[tid >= 0]):
         idx = np.where((tid == t) & ok)[0]
         if len(idx) > 1:
-            F[idx] = pd.DataFrame(feat[idx]).rolling(31, center=True, min_periods=1).mean().values
+            F[idx] = pd.DataFrame(F[idx]).rolling(31, center=True, min_periods=1).mean().values
     colmean = np.nanmean(F[ok], 0)
     colmean = np.where(np.isnan(colmean), 0, colmean)
     F = np.where(np.isnan(F), colmean, F)
+    if F.shape[1] == len(FEAT_W) + 3:
+        F = F * np.concatenate([FEAT_W, np.full(3, CORNER_W, np.float32)])
+    cuts = camera_cuts(fi, tid, T)
+    if cuts.any():
+        print(f"    {int(cuts.sum())} camera cuts detected", flush=True)
 
     samp = np.where(ok)[0]
     if len(samp) > 6000:
@@ -60,6 +98,8 @@ def assign(D, n_people, max_app=4.0):
     for i in range(T):
         idx = np.arange(starts[i], starts[i + 1])
         idx = idx[ok[idx]]
+        if cuts[i]:
+            last_i[:] = -10 ** 9          # positions mean nothing across a camera cut
         if not len(idx):
             continue
         cost = np.sqrt(((F[idx][:, None] - C[None]) ** 2).sum(-1)) / d0

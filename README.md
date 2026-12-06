@@ -51,6 +51,15 @@ Output goes to `runs/<video name>/`:
 - `--clips-per-flag 2`, `--no-clips`, `--no-page`, `--title "Pad session"`
 - `--no-video`: skip the overlay video. `--redo`: force pose estimation again.
 
+## Fight footage (referee, broadcast camera cuts)
+Track the referee as well, so he isn't confused with a boxer, then drop him by name:
+```
+./analyze round1.mp4 --people 3          # first pass: check people.jpg to see who is A/B/C
+./analyze round1.mp4 --people 3 --names A=Red,B=Blue,C=-
+```
+Identity uses a red / blue / colourless torso signature (corner colours) and resets motion continuity at
+camera cuts, so multi-camera broadcasts work. Labels can differ between rounds, so check `people.jpg` for each one.
+
 ## Combined page for several sessions
 
 ```

@@ -48,7 +48,7 @@ def main(argv=None):
     ap.add_argument("--out", help="output dir (default: runs/<video name>)")
     ap.add_argument("--people", type=int, default=2, help="number of people to track")
     ap.add_argument("--heights", default="", help="body height in metres per person, e.g. A=1.80,B=1.72 (default 1.75)")
-    ap.add_argument("--names", default="", help="rename people, e.g. A=the athlete,B=Coach")
+    ap.add_argument("--names", default="", help="rename people, e.g. A=Alex,B=Coach; use C=- to drop a tracked person (e.g. the referee)")
     ap.add_argument("--stance", default="", help="override stance per person, e.g. A=orthodox,B=southpaw")
     ap.add_argument("--model", default=str(ROOT / "models" / "yolo11l-pose.pt"))
     ap.add_argument("--imgsz", type=int, default=960)
@@ -89,6 +89,9 @@ def main(argv=None):
     print("[2/6] identifying people", file=sys.stderr)
     people = identify.assign(D, a.people)
     names, heights, stances = kv(a.names), kv(a.heights, float), kv(a.stance)
+    # name a tracked person "-" to drop them after identification (e.g. the referee: tracking him
+    # keeps him from being confused with a boxer, but he needs no report)
+    people = [p for p in people if names.get(p["label"]) != "-"]
     for p in people:
         p["name"] = names.get(p["label"], p["label"])
         p["height"] = heights.get(p["label"], heights.get(p["name"], 1.75))
