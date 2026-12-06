@@ -15,6 +15,9 @@ def _peak_time(sig, lo, hi, fps):
     return (lo + int(np.nanargmax(seg))) / fps
 
 
+MAX_SREL = 9.0   # H/s; about 16 m/s for a 1.75 m boxer, well above elite fist speeds
+
+
 def detect(me, f, opp, fps, height_m, thr=1.2, range_flags=True):
     P, V, H = me["P"], me["V"], me["H"]
     T = len(P)
@@ -50,12 +53,17 @@ def detect(me, f, opp, fps, height_m, thr=1.2, range_flags=True):
             # onset = last frame before the speed peak where wrist speed was < 30% of peak
             while o < p - 1 and srel[o + 1] < 0.3 * srel[p]:
                 o += 1
+            cut = me.get("cut")
+            if cut is not None and cut[max(0, o - int(0.1 * fps)):e + int(0.3 * fps) + 1].any():
+                continue                                  # spans a camera cut: not a real movement
             dR = r[e] - r[o]
             disp = w[e] - w[o]
             dx, dy = disp[0] * s[e] / H[e], -disp[1] / H[e]
             dn = np.hypot(dx, dy)
             if dR < 0.08 or dn < 0.1 or srel[p] < thr:
                 continue
+            if srel[p] > MAX_SREL:
+                continue                                  # faster than humanly possible: keypoint glitch
             fwd_ext = (w[e, 0] - P[e, S["sho"], 0]) * s[e] / H[e]
             if fwd_ext < -0.05 and f.side_view.values[e] < 0.12:
                 continue                                     # arm swinging backwards

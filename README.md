@@ -58,7 +58,9 @@ Track the referee as well, so he isn't confused with a boxer, then drop him by n
 ./analyze round1.mp4 --people 3 --names A=Red,B=Blue,C=-
 ```
 Identity uses a red / blue / colourless torso signature (corner colours) and resets motion continuity at
-camera cuts, so multi-camera broadcasts work. Labels can differ between rounds, so check `people.jpg` for each one.
+camera cuts, so multi-camera broadcasts work. Cuts are detected from the picture (`boxer/scenes.py`,
+cached in `cuts.json`). Every shot is smoothed and differentiated on its own, sudden whole-body jumps (identity
+swaps in clinches) are treated the same way, and punches that span a cut, or are faster than 9 H/s, are discarded. Labels can differ between rounds, so check `people.jpg` for each one.
 
 ## Combined page for several sessions
 

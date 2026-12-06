@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import extract, identify, kinematics, punches as punch_mod, report, visuals, highlights, page
+from . import scenes, extract, identify, kinematics, punches as punch_mod, report, visuals, highlights, page
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -86,8 +86,11 @@ def main(argv=None):
     fps = fps_v / stride
     t = D["frame_idx"] / fps_v
 
+    cuts = scenes.detect_cuts(video, D["frame_idx"], cache=out / "cuts.json")
+    if cuts.sum():
+        print(f"    {int(cuts.sum())} camera cuts: each shot is analysed separately", file=sys.stderr)
     print("[2/6] identifying people", file=sys.stderr)
-    people = identify.assign(D, a.people)
+    people = identify.assign(D, a.people, cuts=cuts)
     names, heights, stances = kv(a.names), kv(a.heights, float), kv(a.stance)
     # name a tracked person "-" to drop them after identification (e.g. the referee: tracking him
     # keeps him from being confused with a boxer, but he needs no report)
@@ -95,7 +98,7 @@ def main(argv=None):
     for p in people:
         p["name"] = names.get(p["label"], p["label"])
         p["height"] = heights.get(p["label"], heights.get(p["name"], 1.75))
-        p["prep"] = kinematics.prep(p["K"], fps)
+        p["prep"] = kinematics.prep(p["K"], fps, cuts)
 
     print("[3/6] kinematics, centre of mass, punches", file=sys.stderr)
     frames, plist, fb = [], [], {}

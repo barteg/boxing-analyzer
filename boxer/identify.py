@@ -56,7 +56,7 @@ def camera_cuts(fi, tid, T):
     return cut
 
 
-def assign(D, n_people, max_app=4.0):
+def assign(D, n_people, max_app=4.0, cuts=None):
     fi, tid, box, conf, feat = D["fi"], D["tid"], D["box"], D["conf"], D["feat"]
     T = len(D["frame_idx"])
     fps = float(D["fps"]) / int(D["stride"])
@@ -79,7 +79,7 @@ def assign(D, n_people, max_app=4.0):
     F = np.where(np.isnan(F), colmean, F)
     if F.shape[1] == len(FEAT_W) + 3:
         F = F * np.concatenate([FEAT_W, np.full(3, CORNER_W, np.float32)])
-    cuts = camera_cuts(fi, tid, T)
+    cuts = camera_cuts(fi, tid, T) | (np.asarray(cuts, bool) if cuts is not None else False)
     if cuts.any():
         print(f"    {int(cuts.sum())} camera cuts detected", flush=True)
 
