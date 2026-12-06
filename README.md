@@ -93,6 +93,17 @@ This builds `share/all/index.html` with one tab per session. Publish that folder
   - combinations
 - **Footwork, head, range**: distance moved, % of time moving, head movement relative to the hips,
   distance to the partner.
+- **Footwork and coordination** (`boxer/mechanics.py`, `summary.json → mechanics`):
+  - footwork: share of punches thrown from a static base or with a step, steps per minute, vertical bounce,
+    movement out or off at an angle after each attack, head off the line after each attack
+  - hand–foot timing on step-punches: whether the front foot lands before, with or after the hand
+  - order of movements per punch type: how far the hip and shoulder lead the hand, how much the body
+    is involved, body travel, hip and shoulder turn, rear-leg drive
+  - rhythm: gap between punches inside combinations and its variability, single-punch share, time between attacks
+  - foot measures only use frames where both legs are clearly separated. The share is reported as
+    `legs_separated_pct`, and percentages are withheld when too few punches are measurable.
+- **Coaching**: every item has an area (Footwork, Coordination, Order of movement, Guard, Stance…),
+  a priority, a cue and a drill. Items are sorted by priority, and "What's working" lists strengths.
 - **Fatigue**: punch speed and rate per minute and per session third.
 
 ## Limits (be honest with yourself about these)
