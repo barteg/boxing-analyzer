@@ -59,7 +59,10 @@ def analyze(me, f, pu, fps):
         active[:] = True
     act = active & pres
     act_min = act.sum() / fps / 60
+    cut = me.get("cut")
+    moving_cam = cut is not None and int(np.sum(cut)) >= 2
     M = dict(data=dict(
+        moving_camera=bool(moving_cam),
         legs_separated_pct=_pct(legs_ok[act]),
         note="Foot-placement metrics use only frames where both legs are clearly separated in the image."))
     if act.sum() < fps * 5 or not len(pu):
@@ -194,6 +197,10 @@ def notes(M):
     items, good = [], []
     fw, seq, rh = M.get("footwork", {}), M.get("sequencing", {}), M.get("rhythm", {})
     legs = (M.get("data") or {}).get("legs_separated_pct")
+    moving_cam = (M.get("data") or {}).get("moving_camera")
+    if moving_cam:
+        # body travel and foot speed are measured in the image: a panning/zooming camera adds fake motion
+        fw = {}
     cross, hook, jab = seq.get("cross", {}), seq.get("hook", {}), seq.get("jab", {})
 
     # static base / stepping
@@ -252,12 +259,25 @@ def notes(M):
     if hook.get("n", 0) >= 5 and cross.get("n", 0) >= 5:
         ht, ct = hook.get("hip_turn") or 0, cross.get("hip_turn") or 0
         hl = hook.get("hip_leads_hand_ms")
-        if (hl is not None and hl <= 0) or (ct > 0 and ht < 0.6 * ct):
+        late = hl is not None and hl <= 0
+        small = ct > 0 and ht < 0.6 * ct
+        if late and small:
             items.append(_item("Order of movement", 3,
-                f"Hooks start with the arm: the hips move {('with the hand' if hl is not None and hl <= 0 else f'only {hl:.0f} ms before it')}"
-                f" and turn {ht / ct * 100 if ct else 0:.0f}% as much as on your cross. Arm hooks are weak and open the shoulder.",
+                f"Hooks start with the arm: the hips move with the hand and turn only {ht / ct * 100:.0f}% as much as on your cross. "
+                "Arm hooks are weak and open the shoulder.",
                 "Lead foot and hip turn first, and the arm is dragged along at 90°.",
                 "Hooks with the hands on your chest (body only): 2 × 1 min, then add the arm. Pads: slow hooks, 3 × 2 min."))
+        elif small:
+            items.append(_item("Order of movement", 2,
+                f"Hooks have little hip rotation: {ht / ct * 100:.0f}% of your cross's hip turn"
+                + (f", although the hips do start {hl:.0f} ms before the hand." if hl is not None else "."),
+                "Turn the lead foot and hip through the punch.",
+                "Hooks with the hands on your chest (body only): 2 × 1 min, then add the arm."))
+        elif late:
+            items.append(_item("Order of movement", 2,
+                "Hooks rotate well, but the hips start at the same moment as the hand rather than before it.",
+                "Hip first, the arm follows.",
+                "Slow hooks where the hip moves first, 3 × 10 each side, then speed up."))
     # sequencing: cross
     if cross.get("n", 0) >= 5:
         hl = cross.get("hip_leads_hand_ms")
@@ -299,6 +319,11 @@ def notes(M):
             f"Very little rhythm in the legs: the body is still {100 - fw['moving_pct']:.0f}% of the time, with almost no bounce.",
             "Light on the balls of your feet. Small, constant movement.",
             "Skipping 3 × 3 min, plus footwork-only rounds (in-out, angles) with no punches."))
+    if moving_cam:
+        items.append(_item("Data", 0,
+            "Moving, multi-camera footage: footwork (steps, movement after attacks, hand-foot timing) can't be measured "
+            "reliably because camera pans and zooms add motion that isn't the boxer's. Order-of-movement and guard results still apply.",
+            "", ""))
     if legs is not None and legs < 50:
         items.append(_item("Data", 0,
             f"Foot placement could be judged in only {legs:.0f}% of frames (legs overlap or are hidden in this camera angle). "
