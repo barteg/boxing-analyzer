@@ -90,8 +90,45 @@ def _runs(mask):
     return runs(mask)
 
 
-def prep(K, fps):
-    """Clean keypoints of one person: (T,17,3) with NaN when absent."""
+def body_jumps(K, max_jump=0.35):
+    """Frames where this person's whole skeleton teleports (identity swap in a clinch, missed cut).
+    Torso centre moving more than max_jump body heights between neighbouring detections."""
+    ok = K[..., 2] >= CONF
+    tor = np.where(ok[:, [LSHO, RSHO, LHIP, RHIP], None], K[:, [LSHO, RSHO, LHIP, RHIP], :2], np.nan)
+    with np.errstate(all="ignore"), __import__("warnings").catch_warnings():
+        __import__("warnings").simplefilter("ignore", RuntimeWarning)
+        ctr = np.nanmean(tor, 1)
+        sho, hip = np.nanmean(tor[:, :2], 1), np.nanmean(tor[:, 2:], 1)
+    Hest = pd.Series(np.linalg.norm(sho - hip, axis=1) / 0.30).rolling(61, center=True, min_periods=5).median().values
+    jump = np.zeros(len(K), bool)
+    last = None
+    for i in range(len(K)):
+        if np.isnan(ctr[i]).any() or np.isnan(Hest[i]):
+            continue
+        if last is not None and i - last <= 3 and np.linalg.norm(ctr[i] - ctr[last]) > max_jump * Hest[i] * (i - last):
+            jump[i] = True
+        last = i
+    return jump
+
+
+def prep(K, fps, cuts=None):
+    """Clean keypoints of one person: (T,17,3) with NaN when absent.
+    With camera cuts, every shot is processed on its own: no smoothing, velocity or body scale across a cut."""
+    T = len(K)
+    cuts = (np.zeros(T, bool) if cuts is None else np.asarray(cuts, bool)) | body_jumps(K)
+    if not np.any(cuts):
+        out = _prep_shot(K, fps)
+        out["cut"] = np.zeros(T, bool)
+        return out
+    from .scenes import segments
+    parts = [_prep_shot(K[a:z], fps) for a, z in segments(cuts)]
+    out = {k: np.concatenate([q[k] for q in parts]) for k in parts[0]}
+    out["cut"] = np.asarray(cuts, bool)
+    return out
+
+
+def _prep_shot(K, fps):
+    """prep() for one continuous camera shot."""
     xy = K[..., :2].astype(float).copy()
     xy[~(K[..., 2] >= CONF)] = np.nan
     xy = fix_lr_swaps(xy, fps)

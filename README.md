@@ -51,6 +51,17 @@ Output goes to `runs/<video name>/`:
 - `--clips-per-flag 2`, `--no-clips`, `--no-page`, `--title "Pad session"`
 - `--no-video`: skip the overlay video. `--redo`: force pose estimation again.
 
+## Fight footage (referee, broadcast camera cuts)
+Track the referee as well, so he isn't confused with a boxer, then drop him by name:
+```
+./analyze round1.mp4 --people 3          # first pass: check people.jpg to see who is A/B/C
+./analyze round1.mp4 --people 3 --names A=Red,B=Blue,C=-
+```
+Identity uses a red / blue / colourless torso signature (corner colours) and resets motion continuity at
+camera cuts, so multi-camera broadcasts work. Cuts are detected from the picture (`boxer/scenes.py`,
+cached in `cuts.json`). Every shot is smoothed and differentiated on its own, sudden whole-body jumps (identity
+swaps in clinches) are treated the same way, and punches that span a cut, or are faster than 9 H/s, are discarded. Labels can differ between rounds, so check `people.jpg` for each one.
+
 ## Combined page for several sessions
 
 ```
@@ -82,6 +93,17 @@ This builds `share/all/index.html` with one tab per session. Publish that folder
   - combinations
 - **Footwork, head, range**: distance moved, % of time moving, head movement relative to the hips,
   distance to the partner.
+- **Footwork and coordination** (`boxer/mechanics.py`, `summary.json → mechanics`):
+  - footwork: share of punches thrown from a static base or with a step, steps per minute, vertical bounce,
+    movement out or off at an angle after each attack, head off the line after each attack
+  - hand–foot timing on step-punches: whether the front foot lands before, with or after the hand
+  - order of movements per punch type: how far the hip and shoulder lead the hand, how much the body
+    is involved, body travel, hip and shoulder turn, rear-leg drive
+  - rhythm: gap between punches inside combinations and its variability, single-punch share, time between attacks
+  - foot measures only use frames where both legs are clearly separated. The share is reported as
+    `legs_separated_pct`, and percentages are withheld when too few punches are measurable.
+- **Coaching**: every item has an area (Footwork, Coordination, Order of movement, Guard, Stance…),
+  a priority, a cue and a drill. Items are sorted by priority, and "What's working" lists strengths.
 - **Fatigue**: punch speed and rate per minute and per session third.
 
 ## Limits (be honest with yourself about these)

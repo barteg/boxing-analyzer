@@ -17,7 +17,7 @@ def _r(x, n=2):
         return x
 
 
-def summarize(name, f, pu, fps, has_opp):
+def summarize(name, f, pu, fps, has_opp, mech=None):
     pres = f.present.values.astype(bool)
     dur = pres.sum() / fps
     S = dict(name=name, seconds_visible=_r(dur, 1))
@@ -106,49 +106,83 @@ def summarize(name, f, pu, fps, has_opp):
         P["per_minute"] = {int(k): dict(n=len(g), speed_med=_r(g.speed.median()))
                            for k, g in pu.groupby(mins)}
         S["punches"] = P
+    if mech:
+        S["mechanics"] = mech
+    S["coaching"], S["strengths"] = coaching(S)
     S["coaching_notes"] = notes(S)
     return S
 
 
-def notes(S):
+def _it(area, sev, text, cue="", drill=""):
+    return dict(area=area, severity=sev, text=text, cue=cue, drill=drill)
+
+
+def coaching(S):
+    """All coaching items (footwork/coordination from mechanics + guard/technique), ordered by priority."""
+    from . import mechanics
+    M = S.get("mechanics") or {}
+    mech, good = mechanics.notes(M) if M else ([], [])
     n = []
     g, st, cm = S.get("guard", {}), S.get("stance", {}), S.get("center_of_mass", {})
     P = S.get("punches", {})
-    if g.get("rear_hand_up_pct") is not None and g["rear_hand_up_pct"] < 70:
-        n.append(f"Rear hand is at chin height only {g['rear_hand_up_pct']}% of the time between punches. Keep it glued to the cheek.")
-    if g.get("lead_hand_up_pct") is not None and g["lead_hand_up_pct"] < 60:
-        n.append(f"Lead hand is up only {g['lead_hand_up_pct']}% of idle time. A low lead hand leaves you open to the jab and right hand.")
     fp = P.get("flags_pct", {})
+    r = g.get("rear_hand_up_pct")
+    if r is not None and r < 70:
+        n.append(_it("Guard", 3 if r < 55 else 2, f"Rear hand is at chin height only {r}% of the time between punches.",
+                     "Rear glove glued to the cheek, especially while jabbing.", "Jabs with the rear glove touching the face, 3 × 2 min."))
+    l = g.get("lead_hand_up_pct")
+    if l is not None and l < 60:
+        n.append(_it("Guard", 2, f"Lead hand is up only {l}% of idle time, which leaves you open to the jab and right hand.",
+                     "Lead glove at eye level, elbow in.", ""))
     if fp.get("other_hand_dropped", 0) > 30:
-        n.append(f"{fp['other_hand_dropped']}% of punches drop the other hand. Practise slow-motion jabs with the rear glove touching the chin.")
+        n.append(_it("Guard", 2, f"{fp['other_hand_dropped']}% of punches drop the other hand.",
+                     "One hand works, the other guards.", "Slow-motion jabs with the rear glove on the chin, 3 × 1 min."))
     if fp.get("telegraph", 0) > 25:
-        n.append(f"{fp['telegraph']}% of punches start with a wind-up (hand pulls back or dips first). Punch straight from the guard.")
+        n.append(_it("Technique", 2, f"{fp['telegraph']}% of punches start with a wind-up (the hand pulls back or dips first).",
+                     "Punch straight from the guard.", "Mirror work: punch from the guard with no movement before, 2 × 2 min."))
     if fp.get("slow_return", 0) + fp.get("hand_left_out", 0) > 30:
-        n.append("Hands come back slowly after many punches. Return along the same line, as fast as you went out.")
+        n.append(_it("Technique", 2, "Hands come back slowly after many punches.",
+                     "Return along the same line, as fast as it went out.", "Partner or pad holder taps the open side after each punch; shadowboxing: freeze in guard after every punch."))
     if fp.get("overreach", 0) > 20:
-        n.append(f"{fp['overreach']}% of punches carry the head or CoM past the lead foot (overreaching). Step in rather than lean.")
-    if fp.get("arm_only", 0) > 30:
-        n.append("Many crosses or rear hooks show little weight transfer or shoulder turn (arm punches). Drive from the rear foot and rotate the hips.")
-    if fp.get("chain_order", 0) > 40:
-        n.append("On power punches the hips and shoulder often do not move before the hand. Start the rotation from the ground.")
+        n.append(_it("Balance", 2, f"{fp['overreach']}% of punches carry the head or CoM past the lead foot (overreaching).",
+                     "Step in rather than lean.", ""))
+    if fp.get("arm_only", 0) > 30 and not any(x["area"] == "Order of movement" for x in mech):
+        n.append(_it("Order of movement", 2, "Many crosses or rear hooks show little weight transfer or shoulder turn (arm punches).",
+                     "Drive from the rear foot and rotate the hips.", ""))
+    if fp.get("chain_order", 0) > 40 and not M.get("sequencing"):
+        n.append(_it("Order of movement", 2, "On power punches the hips and shoulder often don't move before the hand.",
+                     "Start the rotation from the ground.", ""))
     if fp.get("out_of_range", 0) > 30:
-        n.append(f"{fp['out_of_range']}% of punches end far from the partner. Work on range: step in or wait.")
+        n.append(_it("Range", 1, f"{fp['out_of_range']}% of punches end far from the partner.", "Step in, or wait.", ""))
     ch = cm.get("height_ratio_median")
     if ch is not None and ch > 0.55:
-        n.append(f"The centre of mass sits high (median {ch} of body height). Bend the knees a little more for a more stable, springier stance.")
-    if st.get("knee_lead_deg") and st["knee_lead_deg"] > 170:
-        n.append("The lead leg is nearly straight. Soften the knee.")
+        n.append(_it("Stance", 2, f"The centre of mass sits high (median {ch} of body height); knees "
+                     f"{st.get('knee_lead_deg')}°/{st.get('knee_rear_deg')}°.",
+                     "Sit into the stance: knees soft, about 140–155°.", "Stance holds plus level-change shadowboxing, 3 rounds."))
+    elif st.get("knee_lead_deg") and st["knee_lead_deg"] > 170:
+        n.append(_it("Stance", 1, "The lead leg is nearly straight.", "Soften the knee.", ""))
     sc = P.get("speed_change_pct_first_to_last")
     if sc is not None and sc < -10:
-        n.append(f"Punch speed fell {abs(sc)}% from the first third of the session to the last (fatigue). Work on conditioning or pacing.")
+        n.append(_it("Conditioning", 2, f"Punch speed fell {abs(sc)}% from the first third of the session to the last (fatigue).",
+                     "Same snap in the last round as in the first.", "Pace the rounds and add interval conditioning."))
     fw = S.get("footwork", {})
-    if fw.get("head_active_pct") is not None and fw["head_active_pct"] < 10:
-        n.append("The head is very static relative to the body. Add slips and rolls, especially after punching.")
-    if st.get("feet_order_changes_per_min") and st["feet_order_changes_per_min"] > 4:
-        n.append("The feet often swap which one is in front (stance switching or crossing feet). Check the video; side-on footage is needed to confirm.")
-    if not n:
-        n.append("No major red flags under the default thresholds. Check the per-punch table for details.")
-    return n
+    if not M and fw.get("head_active_pct") is not None and fw["head_active_pct"] < 10:
+        n.append(_it("Defence", 2, "The head is very static relative to the body.", "Slip or roll after punching.", ""))
+    items = sorted(mech + n, key=lambda d: -d["severity"])
+    return items, good
+
+
+def notes(S):
+    items = S.get("coaching") or coaching(S)[0]
+    out = []
+    for x in items:
+        t = f"{x['area']}: {x['text']}"
+        if x.get("cue"):
+            t += f" Cue: \"{x['cue']}\""
+        if x.get("drill"):
+            t += f" Drill: {x['drill']}"
+        out.append(t)
+    return out or ["No major red flags under the default thresholds. Check the per-punch table for details."]
 
 
 def write_markdown(path, meta, summaries, punches, people_img, sheets):
@@ -165,7 +199,9 @@ def write_markdown(path, meta, summaries, punches, people_img, sheets):
         if "guard" not in s:
             L += ["(not enough data)", ""]
             continue
-        L += ["### Coaching notes", ""] + [f"- {x}" for x in s["coaching_notes"]] + [""]
+        L += ["### Coaching notes (highest priority first)", ""] + [f"- {x}" for x in s["coaching_notes"]] + [""]
+        if s.get("strengths"):
+            L += ["### What's working", ""] + [f"- {x}" for x in s["strengths"]] + [""]
         P = s.get("punches")
         if P:
             L += ["### Punches", "",
