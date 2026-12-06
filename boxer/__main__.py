@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import extract, identify, kinematics, punches as punch_mod, report, visuals, highlights, page
+from . import mechanics, extract, identify, kinematics, punches as punch_mod, report, visuals, highlights, page
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -138,7 +138,8 @@ def main(argv=None):
     summaries = []
     for p in people:
         pu = punches[punches.person == p["name"]] if len(punches) else punches
-        sm = report.summarize(p["name"], fb[p["name"]], pu, fps, len(people) > 1)
+        mech = mechanics.analyze(p["prep"], fb[p["name"]], pu.reset_index(drop=True), fps) if len(pu) else None
+        sm = report.summarize(p["name"], fb[p["name"]], pu, fps, len(people) > 1, mech)
         sm.setdefault("stance", {}).update(stance=p["stance"], stance_source=p["stance_source"])
         summaries.append(sm)
     jmeta = {k: v for k, v in meta.items() if k != "frame_idx"}

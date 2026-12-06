@@ -130,7 +130,7 @@ video{width:100%;background:#000;border-radius:10px;display:block}
 .chips button:hover,.chips button:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .parts{font-size:13px;color:#cfdcf0;margin-top:8px}
 .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,4vw,44px)}
-ol.notes{padding-left:1.3em;max-width:70ch}ol.notes li{margin:.5em 0}
+ol.notes{padding-left:1.3em;max-width:70ch}ol.notes li{margin:.5em 0}.tag{display:inline-block;font-size:.75em;font-weight:600;text-transform:uppercase;letter-spacing:.04em;padding:.05em .45em;border-radius:4px;background:#e8eefc;color:#1d3f8f;margin-right:.3em}ul.good{padding-left:1.3em;max-width:70ch}ul.good li{margin:.35em 0}p.dq{font-size:.85em;opacity:.75;max-width:70ch}
 table{border-collapse:collapse;width:100%;font-size:15px}
 th,td{padding:8px 9px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
 th:first-child,td:first-child{text-align:left}th{font-weight:600;color:var(--soft);font-size:13px}
@@ -218,13 +218,16 @@ function figs(p){const g=p.guard||{},st=p.stance||{},cm=p.center_of_mass||{},fw=
    [g.rear_hand_up_pct!=null?`${g.rear_hand_up_pct}% / ${g.lead_hand_up_pct}%`:'n/a','rear / lead hand up',''],
    [st.knee_lead_deg!=null?`${st.knee_lead_deg}° / ${st.knee_rear_deg}°`:'n/a','front / back knee',st.knee_lead_deg>160?'bad':''],
    [cm.height_ratio_median??'n/a','centre-of-mass height ÷ body height',cm.height_ratio_median>0.55?'bad':''],
-   [fw.head_active_pct!=null?fw.head_active_pct+'%':'n/a','of the time the head moves',fw.head_active_pct<10?'bad':''],
+   ...(()=>{const mf=(p.mechanics||{}).footwork||{};return mf.move_after_combo_pct!=null?[[mf.move_after_combo_pct+'%','of attacks followed by a step out or angle',mf.move_after_combo_pct<40?'bad':'']]:[[fw.head_active_pct!=null?fw.head_active_pct+'%':'n/a','of the time the head moves',fw.head_active_pct<10?'bad':'']]})(),
    [jab?jab+' m/s':'n/a',`median jab speed${sc!=null?` (${sc>0?'+':''}${sc}% first to last third)`:''}`,sc<-10?'bad':''],
    [pu.combos??0,`combinations${pu.longest_combo?`, longest ${pu.longest_combo}`:''}`,'']];}
 function renderPerson(){const p=S.people.find(x=>x.name===P);
   document.querySelectorAll('#people .pill').forEach(b=>b.setAttribute('aria-pressed',b.dataset.p===P));
   $('figs').innerHTML=figs(p).map(([n,d,c])=>`<div class="fig"><div class="n ${c}">${esc(n)}</div><div class="d">${esc(d)}</div></div>`).join('');
-  $('notes').innerHTML=(p.coaching_notes||[]).map(x=>`<li>${esc(x)}</li>`).join('');
+  $('notes').innerHTML=(p.coaching&&p.coaching.length?p.coaching.filter(x=>x.severity>0).map(x=>`<li><span class="tag">${esc(x.area)}</span> ${esc(x.text)}${x.cue?`<br><b>Cue:</b> ${esc(x.cue)}`:''}${x.drill?`<br><b>Drill:</b> ${esc(x.drill)}`:''}</li>`)
+    :(p.coaching_notes||[]).map(x=>`<li>${esc(x)}</li>`)).join('')
+    +((p.strengths||[]).length?`</ol><h3>What's working</h3><ul class="good">${p.strengths.map(x=>`<li>${esc(x)}</li>`).join('')}</ul><ol class="notes">`:'')
+    +(p.coaching||[]).filter(x=>x.severity===0).map(x=>`</ol><p class="dq">${esc(x.text)}</p><ol class="notes">`).join('');
   const bt=(p.punches||{}).by_type||{};
   $('ptab').innerHTML=Object.entries(bt).sort((a,b)=>b[1].n-a[1].n).map(([k,d])=>`<tr><td>${esc(k)}</td><td>${d.n}</td><td>${d.speed_med??''}</td><td>${d.out_time_ms??''}</td><td>${d.return_time_ms??''}</td><td>${d.elbow_ext_deg??''}</td><td>${d.other_hand_guard_pct??''}%</td><td>${d.load_shift??''}</td></tr>`).join('')||'<tr><td colspan="8">No punches detected</td></tr>';
   const mine=S.clips.filter(c=>c.person===P);
