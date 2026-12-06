@@ -16,6 +16,7 @@ def _peak_time(sig, lo, hi, fps):
 
 
 MAX_SREL = 9.0   # H/s; about 16 m/s for a 1.75 m boxer, well above elite fist speeds
+MAX_EXT = 1.6    # arm lengths; real punches reach at most about 1.3-1.55 (shoulder travel included)
 
 
 def detect(me, f, opp, fps, height_m, thr=1.2, range_flags=True):
@@ -62,8 +63,8 @@ def detect(me, f, opp, fps, height_m, thr=1.2, range_flags=True):
             dn = np.hypot(dx, dy)
             if dR < 0.08 or dn < 0.1 or srel[p] < thr:
                 continue
-            if srel[p] > MAX_SREL:
-                continue                                  # faster than humanly possible: keypoint glitch
+            if srel[p] > MAX_SREL or r[e] > MAX_EXT * ARM_LEN:
+                continue                                  # faster / longer than humanly possible: keypoint glitch
             fwd_ext = (w[e, 0] - P[e, S["sho"], 0]) * s[e] / H[e]
             if fwd_ext < -0.05 and f.side_view.values[e] < 0.12:
                 continue                                     # arm swinging backwards
