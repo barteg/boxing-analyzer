@@ -70,6 +70,30 @@ swaps in clinches) are treated the same way, and punches that span a cut, or are
 
 This builds `share/all/index.html` with one tab per session. Publish that folder as an artifact to view it on a phone.
 
+## Two cameras: sync and 3D
+
+Film the same session with two phones from different angles (60 to 120 degrees apart works best;
+both should see the whole body most of the time). Clap once in view of both at the start if you can.
+
+```
+./analyze multicam CAM_A.mp4 CAM_B.mp4 --name my-session --height 1.75 --people 1 --shadow
+./analyze sync CAM_A.mp4 CAM_B.mp4            # only align them
+```
+
+- **sync**: offset and clock drift from the sound (onset envelope + GCC-PHAT), checked against picture
+  motion; motion alone when a file has no audio. Writes `sync/a.mp4`, `sync/b.mp4` (same start, same
+  constant fps, frame i = same instant), `side_by_side.mp4`, `sync_check.jpg`, `sync.json`. Override with `--offset`.
+- **2D**: the usual analysis on each synced copy (`cam_a/`, `cam_b/`); unknown options are passed through.
+- **3D** (`3d/`): the cameras are calibrated from the body itself (no checkerboard): essential matrix from
+  joint correspondences over a grid of focal lengths, refined with reprojection error plus constant bone
+  lengths. Every frame is triangulated, left/right swaps between views are resolved, the floor (planted
+  ankles) is z = 0 and the scale comes from `--height`. Outputs `skeleton3d.csv.gz` (metres), `summary3d.json`,
+  `report3d.md`, `calibration.json`, `pose_check.png` and `viewer.html` (rotatable skeleton synced to both videos).
+- 3D measures: stance width, CoM height and position between the feet, knee angles, head movement,
+  hip/shoulder rotation, and punches from the 3D arm-extension curve (type, hand speed, extension, hip turn, guard).
+- Limits: focal lengths are estimated (a few % error in lengths), lens distortion is ignored, joints seen
+  by one camera only are left empty, and 30 fps smoothing underestimates peak hand speed.
+
 ## What it measures
 
 - **Pose**: YOLO11-L pose (17 COCO keypoints) with ByteTrack. People are told apart by clothing colour
