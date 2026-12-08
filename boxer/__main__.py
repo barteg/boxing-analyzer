@@ -210,7 +210,9 @@ Outputs in runs/NAME/: sync/ (a.mp4, b.mp4, side_by_side.mp4, sync.json), cam_a/
     pa, pb = (a.person.split(",") + ["A"])[:2]
     S, punches = multiview.run(out / "cam_a" / "poses.npz", out / "cam_b" / "poses.npz", out / "3d",
                                height_m=a.height, n_people=a.people, person=(pa.strip(), pb.strip()),
-                               stance=a.stance, log=log, video_a="../sync/a.mp4", video_b="../sync/b.mp4")
+                               stance=a.stance, log=log, video_a="../sync/a.mp4", video_b="../sync/b.mp4",
+                               punches_a=None if a.no_2d else out / "cam_a" / "punches.csv",
+                               punches_b=None if a.no_2d else out / "cam_b" / "punches.csv")
     log(f"    3D: {S['punches']} punches, stance {S['stance']}, stance width {S['stance_width_m']} m")
     if not a.no_2d:
         page.build([f"{out / 'cam_a'}=Camera A", f"{out / 'cam_b'}=Camera B"], out / "page",

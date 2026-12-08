@@ -214,6 +214,50 @@ def reconstruct(KA, KB, cams, fps, conf=0.3):
     return X, e, combo
 
 
+def anatomical_lr(X, fps):
+    """Left/right from anatomy, in the world frame (z up): facing = nose ahead of the shoulders, so the
+    left shoulder/hip/ear must lie to the left of it. Fixes frames where the side-on camera (whose
+    left and right joints overlap) labelled the whole side wrong. Returns fixed X and swap fraction."""
+    X = X.copy()
+    sho = (X[:, LSHO] + X[:, RSHO]) / 2
+    face = (X[:, NOSE] - sho)[:, :2]
+    left = np.stack([-face[:, 1], face[:, 0]], 1)
+    left /= norm(left)[:, None] + 1e-9
+    groups = [([LSHO, LELB, LWRI], [RSHO, RELB, RWRI], LSHO, RSHO),
+              ([LHIP, LKNE, LANK], [RHIP, RKNE, RANK], LHIP, RHIP),
+              ([LEYE, LEAR], [REYE, REAR], LEAR, REAR)]
+    frac = []
+    for L, R, a, b in groups:
+        side = ((X[:, a] - X[:, b])[:, :2] * left).sum(1)
+        # need a clear signal: joints at least 4 cm apart sideways; otherwise keep labels
+        bad = side < -0.04 if a != LHIP else side < -0.03
+        # hips follow the shoulders when the hip signal is weak (torso can't twist 180 degrees)
+        X[np.ix_(bad, L + R)] = X[np.ix_(bad, R + L)]
+        frac.append(float(np.mean(bad)))
+    return X, frac
+
+
+CHAINS = [(LSHO, LELB, LWRI), (RSHO, RELB, RWRI), (LHIP, LKNE, LANK), (RHIP, RKNE, RANK)]
+
+
+def rigid_limbs(X):
+    """Bones don't stretch: keep each limb segment's direction, set its length to the session median.
+    Two-view triangulation noise mostly shows up as segment length changes (a wrist 'flying' off)."""
+    X = X.copy()
+    for a, b, c in CHAINS:
+        for p, q in ((a, b), (b, c)):
+            d = X[:, q] - X[:, p]
+            L = norm(d)
+            med = nanmedian(L)
+            # a segment more than 35 % off its length is a bad triangulation: drop the far joint
+            bad = np.abs(L / med - 1) > 0.35
+            X[:, q] = X[:, p] + d / (L[:, None] + 1e-9) * med
+            X[bad, q] = np.nan
+            if q == b:
+                X[bad, c] = np.nan
+    return X
+
+
 def smooth(X, fps):
     maxgap = max(2, int(0.25 * fps))
     w = odd(fps * 0.13)
@@ -310,7 +354,12 @@ def pd_fill(a):
     return pd.Series(a).ffill().bfill().fillna(0).values
 
 
-def metrics(P, V, fps, height_m, stance=None):
+def _med(a, nd):
+    a = [x for x in a if x is not None and np.isfinite(x)]
+    return round(float(np.median(a)), nd) if a else None
+
+
+def metrics(P, V, fps, height_m, stance=None, events=None):
     """P, V: (T,17,3) world metres, smoothed. Returns (summary dict, punches list, per-frame dict)."""
     T = len(P)
     t = np.arange(T) / fps
@@ -354,29 +403,45 @@ def metrics(P, V, fps, height_m, stance=None):
     elbow = {X: _angle3(P[:, SIDE[X]["sho"]], P[:, SIDE[X]["elb"]], P[:, SIDE[X]["wri"]]) for X in "LR"}
     hip_yaw = _unwrap_deg(_yaw(P[:, RHIP] - P[:, LHIP]))
     sho_yaw = _unwrap_deg(_yaw(P[:, RSHO] - P[:, LSHO]))
-    sep = sho_yaw - hip_yaw
+    sep = (sho_yaw - hip_yaw + 180) % 360 - 180
 
     # punches: wrist speed peaks that end in an arm extension
     arm_len = {X: nanmedian(norm(P[:, SIDE[X]["sho"]] - P[:, SIDE[X]["elb"]])) +
                nanmedian(norm(P[:, SIDE[X]["elb"]] - P[:, SIDE[X]["wri"]])) for X in "LR"}
-    punches = []
+    sp_ = {}
+    ext_ = {}
     for X in "LR":
+        rel_v = V[:, SIDE[X]["wri"]] - (V[:, LSHO] + V[:, RSHO]) / 2   # hand speed relative to the torso
+        sp_[X] = np.nan_to_num(norm(rel_v))
+        ext_[X] = norm(P[:, SIDE[X]["wri"]] - P[:, SIDE[X]["sho"]]) / arm_len[X]
+    # candidates: (peak-extension frame, hand, 2D event or None)
+    cands = []
+    if events is None:
+        for X in "LR":
+            # same rule as the 2D detector: punches are peaks of the arm-extension curve
+            pk, _ = find_peaks(pd_fill(ext_[X]), height=0.7, prominence=0.3, distance=max(1, int(0.2 * fps)))
+            cands += [(int(ip), X, None) for ip in pk]
+    else:
+        for ev in events:
+            X = ev["hand"]
+            a = max(0, int(round((ev.get("t_onset", ev["t"] - 0.15) - 0.05) * fps)))
+            b = min(T - 1, int(round((ev.get("t_end", ev["t"] + 0.2) + 0.05) * fps)))
+            seg = ext_[X][a:b + 1]
+            ip = a + int(np.nanargmax(seg)) if np.isfinite(seg).any() else int(round(ev["t"] * fps))
+            cands.append((min(ip, T - 1), X, ev))
+    punches = []
+    for ip, X, ev in cands:
         s_, e_, w_ = SIDE[X]["sho"], SIDE[X]["elb"], SIDE[X]["wri"]
-        rel_v = V[:, w_] - (V[:, LSHO] + V[:, RSHO]) / 2     # hand speed relative to the torso
-        sp = np.nan_to_num(norm(rel_v))
-        ext = norm(P[:, w_] - P[:, s_]) / arm_len[X]
-        # same rule as the 2D detector: punches are peaks of the arm-extension curve
-        pk, _ = find_peaks(pd_fill(ext), height=0.6, prominence=0.15,
-                           distance=max(1, int(0.2 * fps)))
-        for ip in pk:
-            w0 = max(0, ip - int(0.3 * fps))
-            if not np.isfinite(sp[w0:ip + 1]).any() or sp[w0:ip + 1].max() < 1.5:
-                continue  # slow reach, not a punch
-            i = w0 + int(np.argmax(sp[w0:ip + 1]))                # moment of peak hand speed
-            i0 = max(0, i - int(0.25 * fps))
+        sp, ext = sp_[X], ext_[X]
+        w0 = max(0, ip - int(0.3 * fps))
+        ok3d = bool(np.isfinite(ext[ip]) and np.isfinite(P[w0:ip + 1, w_]).all())
+        if ev is None and (not ok3d or sp[w0:ip + 1].max() < 2.0):
+            continue  # slow reach, not a punch
+        i = w0 + int(np.argmax(sp[w0:ip + 1]))                # moment of peak hand speed
+        i0 = max(0, i - int(0.25 * fps))
+        kind = None
+        if ok3d:
             d = P[ip, w_] - P[ip, s_]
-            fwd = d[:2] @ face[ip]
-            latd = d[:2] @ side[ip] * (1 if X == "L" else -1)  # >0 = outside of own side
             path = P[i0:ip + 1, w_]
             sweep = np.nan_to_num(np.abs(np.diff(path[:, :2], axis=0) @ side[ip]).sum())
             push = np.nan_to_num(np.abs(np.diff(path[:, :2], axis=0) @ face[ip]).sum())
@@ -388,19 +453,26 @@ def metrics(P, V, fps, height_m, stance=None):
                 kind = "hook"
             else:
                 kind = "jab" if X == lead else "cross"
-            o = OTHER[X]
-            guard = float(P[ip, SIDE[o]["wri"], 2] - P[ip, NOSE, 2])
-            punches.append(dict(
-                t=round(float(t[ip]), 3), hand=X, type=kind,
-                speed_ms=round(float(sp[i]), 2), extension=round(float(ext[ip]), 2),
-                elbow_deg=round(el, 0), forward_m=round(float(fwd), 2),
-                hip_rot_deg=round(float(np.abs(hip_yaw[ip] - hip_yaw[i0])), 0) if np.isfinite(hip_yaw[[i0, ip]]).all() else None,
-                sho_rot_deg=round(float(np.abs(sho_yaw[ip] - sho_yaw[i0])), 0) if np.isfinite(sho_yaw[[i0, ip]]).all() else None,
-                other_hand_vs_nose_m=round(guard, 2),
-                guard_dropped=bool(guard < -0.28),
-                com_shift_m=round(float((com[ip, :2] - com[i0, :2]) @ face[ip]), 2) if np.isfinite(com[[i0, ip]]).all() else None,
-                lean_m=round(float((head[ip, :2] - (P[ip, LANK, :2] + P[ip, RANK, :2]) / 2) @ face[ip]), 2)
-                if np.isfinite(head[ip]).all() else None))
+        if ev is not None:   # 2D names: jab, cross, lead hook, rear uppercut, ...
+            k2 = str(ev.get("name", "")).split()[-1] if ev.get("name") else None
+            kind = k2 if (k2 and (kind is None or ev.get("both_views"))) else (kind or k2 or "punch")
+        o = OTHER[X]
+        guard = P[ip, SIDE[o]["wri"], 2] - P[ip, NOSE, 2]
+        fin = lambda *ix: all(np.isfinite(np.asarray(v)).all() for v in ix)  # noqa: E731
+        punches.append(dict(
+            t=round(float(t[ip]), 3), hand=X, type=kind, measured_3d=ok3d,
+            views=ev.get("views") if ev else "3d",
+            speed_ms=round(float(sp[i]), 2) if ok3d else None,
+            extension=round(float(ext[ip]), 2) if ok3d else None,
+            elbow_deg=round(float(elbow[X][ip]), 0) if ok3d else None,
+            forward_m=round(float((P[ip, w_] - P[ip, s_])[:2] @ face[ip]), 2) if ok3d else None,
+            hip_rot_deg=round(float(np.abs(hip_yaw[ip] - hip_yaw[i0])), 0) if fin(hip_yaw[[i0, ip]]) else None,
+            sho_rot_deg=round(float(np.abs(sho_yaw[ip] - sho_yaw[i0])), 0) if fin(sho_yaw[[i0, ip]]) else None,
+            other_hand_vs_nose_m=round(float(guard), 2) if fin(guard) else None,
+            guard_dropped=bool(fin(guard) and guard < -0.28),
+            com_shift_m=round(float((com[ip, :2] - com[i0, :2]) @ face[ip]), 2) if fin(com[[i0, ip]]) else None,
+            lean_m=round(float((head[ip, :2] - (P[ip, LANK, :2] + P[ip, RANK, :2]) / 2) @ face[ip]), 2)
+            if fin(head[ip], P[ip, LANK], P[ip, RANK]) else None))
     punches.sort(key=lambda p: p["t"])
 
     def q3(a, nd=2):
@@ -426,8 +498,9 @@ def metrics(P, V, fps, height_m, stance=None):
         lead_knee_deg=q3(knee[lead][act], 0), rear_knee_deg=q3(knee[rear][act], 0),
         hip_shoulder_separation_deg=q3(np.abs(sep[act]), 0),
         punches=len(punches),
-        by_type={k: dict(n=len(v), speed_ms=round(float(np.median([p["speed_ms"] for p in v])), 1),
-                         extension=round(float(np.median([p["extension"] for p in v])), 2),
+        punches_measured_3d=int(sum(p["measured_3d"] for p in punches)),
+        by_type={k: dict(n=len(v), speed_ms=_med([p["speed_ms"] for p in v], 1),
+                         extension=_med([p["extension"] for p in v], 2),
                          hip_rot_deg=round(float(np.nanmedian([p["hip_rot_deg"] if p["hip_rot_deg"] is not None else np.nan for p in v])), 0),
                          guard_dropped_pct=round(100 * float(np.mean([p["guard_dropped"] for p in v])), 0))
                  for k, v in sorted(by_type.items())},
@@ -437,9 +510,39 @@ def metrics(P, V, fps, height_m, stance=None):
     return summary, punches, per_frame
 
 
+# ----------------------------------------------------------------------------- 2D event fusion
+def fuse_events(csv_a, csv_b, merge_s=0.15):
+    """Union of the two cameras' 2D punch detections. Each camera misses punches the other sees
+    (foreshortened straight punches, blur, the far arm), so the union is the event list; a punch
+    seen by both is one event. Returns dicts with t, t_onset, t_end, hand, name, views."""
+    import pandas as pd
+    evs = []
+    for cam, f in (("A", csv_a), ("B", csv_b)):
+        if f is None or not f.exists():
+            continue
+        d = pd.read_csv(f)
+        for _, r in d.iterrows():
+            evs.append(dict(t=float(r["t"]), t_onset=float(r.get("t_onset", r["t"] - 0.15)),
+                            t_end=float(r.get("t_end", r["t"] + 0.2)), hand=str(r["hand"]),
+                            name=str(r.get("name", r.get("type", "punch"))), views=cam))
+    evs.sort(key=lambda e: e["t"])
+    out = []
+    for e in evs:
+        prev = out[-1] if out else None
+        if prev and prev["views"] != e["views"] and abs(e["t"] - prev["t"]) < merge_s and \
+                (e["hand"] == prev["hand"] or abs(e["t"] - prev["t"]) < 0.1):
+            prev.update(views="AB", both_views=True, t_onset=min(prev["t_onset"], e["t_onset"]),
+                        t_end=max(prev["t_end"], e["t_end"]))
+            if prev["hand"] != e["hand"]:
+                prev["hand_disagree"] = True   # keep A's (side view has the whole body more often)
+            continue
+        out.append(dict(e))
+    return out
+
+
 # ----------------------------------------------------------------------------- pipeline entry
 def run(poses_a, poses_b, out, height_m=1.75, n_people=1, person=("A", "A"), stance=None,
-        log=print, video_a=None, video_b=None):
+        log=print, video_a=None, video_b=None, punches_a=None, punches_b=None):
     from . import identify
     import pandas as pd
     out.mkdir(parents=True, exist_ok=True)
@@ -462,12 +565,21 @@ def run(poses_a, poses_b, out, height_m=1.75, n_people=1, person=("A", "A"), sta
         log("    WARNING: the cameras look from almost the same direction; depth will be poor.")
     X, err, combo = reconstruct(KA, KB, cams, fps)
     Xw, frame = to_world(X, height_m, fps)
+    Xw, lr_fix = anatomical_lr(Xw, fps)
+    Xw = fix_lr_swaps(Xw, fps)
+    Xw = rigid_limbs(Xw)
     if frame["floor_from"] != "ankles":
         log("    WARNING: " + frame["floor_from"])
     P, V = smooth(Xw, fps)
-    summary, punches, pf = metrics(P, V, fps, height_m, stance)
+    events = fuse_events(punches_a, punches_b) if (punches_a or punches_b) else None
+    if events is not None:
+        log(f"    punches from both cameras' 2D detections: {len(events)} "
+            f"({sum(e['views'] == 'AB' for e in events)} seen by both)")
+    summary, punches, pf = metrics(P, V, fps, height_m, stance, events)
+    summary["punch_source"] = "2D detections of both cameras, measured in 3D" if events is not None else "3D"
     summary["calibration"] = {k: v for k, v in cams.items() if k not in ("R", "t")}
     summary["floor_from"] = frame["floor_from"]
+    summary["lr_fixed_by_anatomy_pct"] = [round(100 * f, 1) for f in lr_fix]
     summary["views_swapped_lr_pct"] = round(float((combo > 0).mean() * 100), 1)
     cams_w = camera_world_pose(cams, frame)
 
