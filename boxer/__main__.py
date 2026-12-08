@@ -188,6 +188,10 @@ Outputs in runs/NAME/: sync/ (a.mp4, b.mp4, side_by_side.mp4, sync.json), cam_a/
     ap.add_argument("--no-2d", action="store_true", help="only pose estimation per camera, skip 2D reports/clips")
     ap.add_argument("--title", default=None)
     a, rest = ap.parse_known_args(argv)
+    if any(r == "--out" or r.startswith("--out=") for r in rest):
+        raise SystemExit("multicam: use --name instead of --out (outputs go to runs/NAME/)")
+    if a.stance:
+        rest += ["--stance", f"A={a.stance}"]
     ca, cb = Path(a.cam_a).resolve(), Path(a.cam_b).resolve()
     out = ROOT / "runs" / (a.name or f"{ca.stem[:20]}+{cb.stem[:20]}")
     log = lambda s: print(s, file=sys.stderr)  # noqa: E731

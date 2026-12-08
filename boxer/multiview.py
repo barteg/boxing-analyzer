@@ -243,26 +243,36 @@ def to_world(X, height_m, fps):
     pts = ank[(va < 0.3) & np.isfinite(ank).all(1)]
     if len(pts) < 30:
         pts = ank[np.isfinite(ank).all(1)]
-    # robust plane fit: drop the highest ankles (lifted feet) relative to the current up estimate
-    for _ in range(3):
-        h = pts @ up
-        keep = h < np.percentile(h, 60)
-        c = pts[keep].mean(0)
-        n = np.linalg.svd(pts[keep] - c)[2][-1]
-        if n @ up < 0:
-            n = -n
-        if np.degrees(np.arccos(np.clip(n @ up, -1, 1))) < 45:  # sane: floor can't be a wall
-            up = n
+    floor_from = "ankles"
+    if len(pts) >= 30:
+        # robust plane fit: drop the highest ankles (lifted feet) relative to the current up estimate
+        for _ in range(3):
+            h = pts @ up
+            keep = h < np.percentile(h, 60)
+            c = pts[keep].mean(0)
+            n = np.linalg.svd(pts[keep] - c)[2][-1]
+            if n @ up < 0:
+                n = -n
+            if np.degrees(np.arccos(np.clip(n @ up, -1, 1))) < 45:  # sane: floor can't be a wall
+                up = n
+        ank_h = np.percentile(pts @ up, 30)
+    else:
+        # feet (almost) never seen by both cameras: keep camera A's up and hang the floor below the head
+        head = Xm[:, NOSE]
+        hh = head[np.isfinite(head).all(1)] @ up
+        if not len(hh):
+            raise SystemExit("3D: too few joints triangulated (both cameras rarely see the same body parts)")
+        ank_h = np.percentile(hh, 90) - 0.89 * height_m
+        floor_from = "head height (feet not seen by both cameras): floor and up direction are rough"
     fwd = np.array([0.0, 0.0, 1.0]) - up * up[2]
     fwd /= np.linalg.norm(fwd)
     left = np.cross(up, fwd)
     Rw = np.stack([fwd, left, up])                    # rows: world x, y, z in camera-A coords
     hip = nanmedian((Xm[:, LHIP] + Xm[:, RHIP]) / 2, 0)
-    ank_h = np.percentile(pts @ up, 30)
     origin = hip - up * (hip @ up - ank_h)            # floor point under the median hip position
     Xw = (Xm - origin) @ Rw.T
     Xw[..., 2] += 0.07                                 # ankle joint sits ~7 cm above the floor
-    return Xw, dict(scale=float(s), Rw=Rw.tolist(), origin=origin.tolist())
+    return Xw, dict(scale=float(s), Rw=Rw.tolist(), origin=origin.tolist(), floor_from=floor_from)
 
 
 def camera_world_pose(cams, frame):
@@ -292,6 +302,12 @@ def _angle3(a, b, c):
     u, v = a - b, c - b
     cos = (u * v).sum(-1) / (norm(u) * norm(v) + 1e-9)
     return np.degrees(np.arccos(np.clip(cos, -1, 1)))
+
+
+def pd_fill(a):
+    """Fill NaN gaps by holding neighbours, so gap edges don't look like peaks."""
+    import pandas as pd
+    return pd.Series(a).ffill().bfill().fillna(0).values
 
 
 def metrics(P, V, fps, height_m, stance=None):
@@ -330,7 +346,8 @@ def metrics(P, V, fps, height_m, stance=None):
     a_lead, a_rear = P[:, SIDE[lead]["ank"], :2], P[:, SIDE[rear]["ank"], :2]
     seg = a_lead - a_rear
     u = ((com[:, :2] - a_rear) * seg).sum(1) / ((seg ** 2).sum(1) + 1e-9)
-    lat = np.abs(np.cross(seg, com[:, :2] - a_rear)) / (norm(seg) + 1e-9)
+    rel_ = com[:, :2] - a_rear
+    lat = np.abs(seg[:, 0] * rel_[:, 1] - seg[:, 1] * rel_[:, 0]) / (norm(seg) + 1e-9)
     inside = (u > -0.05) & (u < 1.05) & (lat < 0.15)
 
     knee = {X: _angle3(P[:, SIDE[X]["hip"]], P[:, SIDE[X]["kne"]], P[:, SIDE[X]["ank"]]) for X in "LR"}
@@ -349,7 +366,7 @@ def metrics(P, V, fps, height_m, stance=None):
         sp = np.nan_to_num(norm(rel_v))
         ext = norm(P[:, w_] - P[:, s_]) / arm_len[X]
         # same rule as the 2D detector: punches are peaks of the arm-extension curve
-        pk, _ = find_peaks(np.nan_to_num(ext, nan=0.0), height=0.6, prominence=0.15,
+        pk, _ = find_peaks(pd_fill(ext), height=0.6, prominence=0.15,
                            distance=max(1, int(0.2 * fps)))
         for ip in pk:
             w0 = max(0, ip - int(0.3 * fps))
@@ -445,9 +462,12 @@ def run(poses_a, poses_b, out, height_m=1.75, n_people=1, person=("A", "A"), sta
         log("    WARNING: the cameras look from almost the same direction; depth will be poor.")
     X, err, combo = reconstruct(KA, KB, cams, fps)
     Xw, frame = to_world(X, height_m, fps)
+    if frame["floor_from"] != "ankles":
+        log("    WARNING: " + frame["floor_from"])
     P, V = smooth(Xw, fps)
     summary, punches, pf = metrics(P, V, fps, height_m, stance)
     summary["calibration"] = {k: v for k, v in cams.items() if k not in ("R", "t")}
+    summary["floor_from"] = frame["floor_from"]
     summary["views_swapped_lr_pct"] = round(float((combo > 0).mean() * 100), 1)
     cams_w = camera_world_pose(cams, frame)
 
@@ -460,8 +480,8 @@ def run(poses_a, poses_b, out, height_m=1.75, n_people=1, person=("A", "A"), sta
     for d, ax in enumerate("xyz"):
         rows[f"com_{ax}"] = np.round(pf["com"][:, d], 4)
     pd.DataFrame(rows).to_csv(out / "skeleton3d.csv.gz", index=False)
-    (out / "calibration.json").write_text(json.dumps(dict(cameras=cams, world=frame, cameras_world=cams_w), indent=1))
-    (out / "summary3d.json").write_text(json.dumps(dict(summary=summary, punches=punches), indent=1))
+    (out / "calibration.json").write_text(json.dumps(_clean(dict(cameras=cams, world=frame, cameras_world=cams_w)), indent=1))
+    (out / "summary3d.json").write_text(json.dumps(_clean(dict(summary=summary, punches=punches)), indent=1))
     write_viewer(out / "viewer.html", P, pf, punches, cams_w, fps, summary, video_a, video_b)
     write_report(out / "report3d.md", summary, punches)
     snapshot(out / "pose_check.png", P, cams_w, fps)
@@ -469,6 +489,19 @@ def run(poses_a, poses_b, out, height_m=1.75, n_people=1, person=("A", "A"), sta
 
 
 # ----------------------------------------------------------------------------- outputs
+def _clean(o):
+    """NaN/inf -> None so the JSON is strict."""
+    if isinstance(o, dict):
+        return {k: _clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_clean(v) for v in o]
+    if isinstance(o, (float, np.floating)):
+        return float(o) if np.isfinite(o) else None
+    if isinstance(o, np.integer):
+        return int(o)
+    return o
+
+
 def write_report(path, S, punches):
     c = S["calibration"]
     L = [f"# 3D analysis ({S['seconds']} s, {S['punches']} punches)", "",
@@ -591,7 +624,7 @@ document.getElementById('play').onclick=e=>{playing=!playing;e.target.textConten
 document.getElementById('rate').onchange=e=>{[va,vb].forEach(v=>v.playbackRate=+e.target.value)};
 seek.oninput=e=>setFrame(+e.target.value);
 document.getElementById('cam').onclick=e=>{camMode=(camMode+1)%3;
- if(camMode>0){const c=D.cams[camMode-1];yaw=Math.atan2(c.axis[0],c.axis[1]);pitch=0.15}
+ if(camMode>0){const c=D.cams[camMode-1];yaw=Math.atan2(-c.axis[0],c.axis[1]);pitch=0.15}
  e.target.textContent='View: '+['free','cam A','cam B'][camMode];draw()};
 let drag=null;cv.onpointerdown=e=>{drag=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId)};
 cv.onpointermove=e=>{if(!drag)return;yaw+=(e.clientX-drag[0])*0.01;pitch=Math.max(-0.2,Math.min(1.5,pitch+(e.clientY-drag[1])*0.01));drag=[e.clientX,e.clientY];draw()};
@@ -620,7 +653,7 @@ def write_viewer(path, P, pf, punches, cams_w, fps, summary, video_a=None, video
     center = [float(center[0]), float(center[1]), 0.9]
     data = dict(T=len(P), fps=fps, P=flat, com=com, edges=EDGES, punches=punches, cams=cams_w,
                 summary=summary, center=center, video_a=video_a, video_b=video_b)
-    path.write_text(VIEWER.replace("__DATA__", json.dumps(data, separators=(",", ":"), default=float)))
+    path.write_text(VIEWER.replace("__DATA__", json.dumps(_clean(data), separators=(",", ":"), default=float)))
 
 
 def snapshot(path, P, cams_w, fps, n=4):

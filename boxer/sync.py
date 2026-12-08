@@ -41,11 +41,12 @@ def probe(path):
     for sd in v.get("side_data_list", []):
         rot = int(sd.get("rotation", rot))
     rot = int(v.get("tags", {}).get("rotate", rot))
+    vdur = float(v.get("duration") or j["format"]["duration"]) + float(v.get("start_time") or 0)
     W, H = int(v["width"]), int(v["height"])
     if rot % 180:
         W, H = H, W
     r, avg = rate(v["r_frame_rate"]), rate(v.get("avg_frame_rate", "0/1"))
-    return dict(path=str(path), duration=float(j["format"]["duration"]),
+    return dict(path=str(path), duration=min(vdur, float(j["format"]["duration"])),
                 start=float(j["format"].get("start_time", 0) or 0), W=W, H=H,
                 fps=avg or r, vfr=bool(avg and abs(avg - r) > 0.01 * r), has_audio=a is not None)
 
@@ -160,7 +161,7 @@ def audio_offset(xa, xb, max_lag_s=None):
     fine_all, ratio_phat, z_phat = peak(lags, c, SR)
     # refine near the envelope answer; GCC-PHAT on its own can lock onto hum or repeated music
     near = np.abs(lags / SR - coarse) <= 0.06
-    fine, _, _ = peak(lags[near], c[near], SR, exclude_s=0.01)
+    fine = peak(lags[near], c[near], SR, exclude_s=0.01)[0] if near.sum() > 2 else coarse
     return dict(coarse=coarse, fine=fine, phat_global=fine_all, ratio_env=ratio_env, z_env=z_env,
                 ratio_phat=ratio_phat, z_phat=z_phat)
 
@@ -187,7 +188,7 @@ def fit_drift(loc, offset, min_windows=5, tol_s=0.012):
     """Robust line through the local offsets. Returns (offset_at_0, drift, n_used)."""
     if len(loc) < min_windows:
         return offset, 0.0, len(loc)
-    good = (loc[:, 3] > 8) & (np.abs(loc[:, 1] - offset) < 0.1)
+    good = (loc[:, 3] > 5) & (np.abs(loc[:, 1] - offset) < 0.1)
     if good.sum() < min_windows:
         return offset, 0.0, int(good.sum())
     t, o = loc[good, 0], loc[good, 1]
@@ -283,17 +284,26 @@ def estimate(cam_a, cam_b, fps=30.0, max_lag_s=None, log=print):
         res["audio"] = au
         trusted = au["ratio_env"] > 1.25 or au["z_env"] > 12
         if trusted:
-            loc = local_offsets(xa, xb, au["fine"])
+            loc = local_offsets(xa, xb, au["fine"], search_s=max(0.25, 2e-4 * len(xa) / SR))
             o0, drift, nwin = fit_drift(loc, au["fine"])
             res["audio"].update(windows=len(loc), windows_used=nwin,
                                 local=np.round(loc, 4).tolist())
             offset, method = o0, "audio"
             conf = "high" if (au["ratio_env"] > 1.5 and nwin >= 5) else "medium"
-        if abs(mot["offset"] - au["fine"]) < 0.1:
-            conf = "high" if trusted else "medium"
-            if not trusted:
-                offset, method = au["fine"], "audio (confirmed by motion)"
-        res["audio_motion_agree"] = bool(abs(mot["offset"] - au["fine"]) < 0.1)
+        agree = abs(mot["offset"] - au["fine"]) < 0.1
+        if agree and not trusted:
+            offset, method, conf = au["fine"], "audio (confirmed by motion)", "medium"
+        elif agree and conf == "medium" and au["ratio_env"] > 1.5:
+            conf = "high"
+        if trusted and res["audio"].get("windows_used", 0) < 5:
+            res["drift_note"] = "clock drift not measured (too few clean audio windows); assumed 0"
+            log("    note: " + res["drift_note"])
+            if conf == "high" and res["cam_a"]["duration"] > 600:
+                conf = "medium"   # over long recordings unmeasured drift can exceed a frame
+        if trusted and not agree:
+            log(f"    WARNING: audio ({au['fine']:+.3f} s) and picture motion ({mot['offset']:+.3f} s) disagree; "
+                "using audio. Check sync_check.jpg.")
+        res["audio_motion_agree"] = bool(agree)
     elif mot["ratio"] > 1.3:
         conf = "medium"
     res.update(offset=float(offset), drift=float(drift), method=method, confidence=conf)
@@ -338,7 +348,8 @@ def run(cam_a, cam_b, out=None, fps=30.0, offset=None, drift=0.0, max_lag=None, 
     out = Path(out) if out else root / "runs" / f"{cam_a.stem[:20]}+{cam_b.stem[:20]}" / "sync"
     out.mkdir(parents=True, exist_ok=True)
     jf = out / "sync.json"
-    key = dict(a=str(cam_a), b=str(cam_b), fps=fps, offset=offset, drift=drift, max_lag=max_lag)
+    key = dict(a=str(cam_a), b=str(cam_b), fps=fps, offset=offset, drift=drift, max_lag=max_lag, max_h=max_h,
+               mtime=[cam_a.stat().st_mtime, cam_b.stat().st_mtime])
     if jf.exists() and json.loads(jf.read_text()).get("key") == key and (out / "b.mp4").exists():
         log("    using cached sync")
         return json.loads(jf.read_text())
