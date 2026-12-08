@@ -43,6 +43,11 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "page":
         return page.main(argv[1:])
+    if argv and argv[0] == "sync":
+        from . import sync
+        return sync.main(argv[1:])
+    if argv and argv[0] == "multicam":
+        return multicam(argv[1:])
     ap = argparse.ArgumentParser(prog="boxer", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("video")
     ap.add_argument("--out", help="output dir (default: runs/<video name>)")
@@ -158,6 +163,55 @@ def main(argv=None):
         print("[8/8] building page folder", file=sys.stderr)
         page.build([f"{out}={a.title or video.stem}"], out / "page", a.title or "Boxing analysis")
     print(f"done -> {out}", file=sys.stderr)
+
+
+def multicam(argv):
+    """Two recordings of one session from different angles -> synced copies, 2D analysis of each, 3D skeleton."""
+    from . import sync, multiview
+    ap = argparse.ArgumentParser(prog="boxer multicam", description=multicam.__doc__ + """
+
+  ./analyze multicam CAM_A CAM_B --name NAME [--height 1.75] [--people 1] [--shadow ...]
+
+Any option not listed here is passed to the 2D analysis of each camera (e.g. --shadow, --names, --heights).
+Outputs in runs/NAME/: sync/ (a.mp4, b.mp4, side_by_side.mp4, sync.json), cam_a/ and cam_b/ (the usual
+2D run), 3d/ (skeleton3d.csv.gz, summary3d.json, report3d.md, viewer.html), page/ (2D page folder).""",
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cam_a")
+    ap.add_argument("cam_b")
+    ap.add_argument("--name", help="run name (default: <A stem>+<B stem>)")
+    ap.add_argument("--height", type=float, default=1.75, help="height of the tracked person in metres (3D scale)")
+    ap.add_argument("--people", type=int, default=1, help="people to track in each view")
+    ap.add_argument("--person", default="A,A", help="which tracked label is the athlete in cam A,cam B (see people.jpg)")
+    ap.add_argument("--stance", default=None, choices=["orthodox", "southpaw"], help="override stance for 3D")
+    ap.add_argument("--fps", type=float, default=30.0, help="frame rate of the synced copies")
+    ap.add_argument("--offset", type=float, help="known sync offset: B time = A time + OFFSET s")
+    ap.add_argument("--no-2d", action="store_true", help="only pose estimation per camera, skip 2D reports/clips")
+    ap.add_argument("--title", default=None)
+    a, rest = ap.parse_known_args(argv)
+    ca, cb = Path(a.cam_a).resolve(), Path(a.cam_b).resolve()
+    out = ROOT / "runs" / (a.name or f"{ca.stem[:20]}+{cb.stem[:20]}")
+    log = lambda s: print(s, file=sys.stderr)  # noqa: E731
+    log("[multicam 1/3] syncing the recordings")
+    sync.run(ca, cb, out / "sync", fps=a.fps, offset=a.offset, log=log)
+    for X in "ab":
+        clip, run_dir = out / "sync" / f"{X}.mp4", out / f"cam_{X}"
+        log(f"[multicam 2/3] camera {X.upper()}: {'pose estimation' if a.no_2d else '2D analysis'}")
+        if a.no_2d:
+            run_dir.mkdir(parents=True, exist_ok=True)
+            if not (run_dir / "poses.npz").exists():
+                extract.extract(clip, run_dir / "poses.npz", model=str(ROOT / "models" / "yolo11l-pose.pt"))
+        else:
+            main([str(clip), "--out", str(run_dir), "--people", str(a.people), "--no-page", *rest])
+    log("[multicam 3/3] calibration, triangulation, 3D metrics")
+    pa, pb = (a.person.split(",") + ["A"])[:2]
+    S, punches = multiview.run(out / "cam_a" / "poses.npz", out / "cam_b" / "poses.npz", out / "3d",
+                               height_m=a.height, n_people=a.people, person=(pa.strip(), pb.strip()),
+                               stance=a.stance, log=log, video_a="../sync/a.mp4", video_b="../sync/b.mp4")
+    log(f"    3D: {S['punches']} punches, stance {S['stance']}, stance width {S['stance_width_m']} m")
+    if not a.no_2d:
+        page.build([f"{out / 'cam_a'}=Camera A", f"{out / 'cam_b'}=Camera B"], out / "page",
+                   a.title or "Boxing analysis (two cameras)")
+    log(f"done -> {out}  (open 3d/viewer.html)")
 
 
 if __name__ == "__main__":
