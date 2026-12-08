@@ -501,9 +501,11 @@ def write_report(path, S, punches):
 VIEWER = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>3D skeleton</title>
+<meta name="claude:search" content="Interactive 3D stick-figure replay of a boxing session reconstructed from two camera angles. Drag to rotate the skeleton, scrub or play it in step with both videos, and click a punch in the table to jump to it. Shows stance width, centre of mass, balance and per-punch speed, extension and hip turn, like a motion-capture viewer.">
 <style>
 :root{--bg:#f6f5f1;--fg:#1c1c1a;--mut:#6b6a64;--line:#d9d6cc;--a:#d9480f;--b:#1971c2;--com:#2b8a3e}
-@media(prefers-color-scheme:dark){:root{--bg:#141413;--fg:#ecebe6;--mut:#9a988f;--line:#34332f}}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#141413;--fg:#ecebe6;--mut:#9a988f;--line:#34332f}}
+:root[data-theme=dark]{--bg:#141413;--fg:#ecebe6;--mut:#9a988f;--line:#34332f}
 *{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
 header{padding:12px 16px;border-bottom:1px solid var(--line)}h1{font-size:17px;margin:0}
 .sub{color:var(--mut);font-size:12.5px}
